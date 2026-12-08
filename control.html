@@ -5,17 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Control</title>
 <style>
-  body { margin: 0; padding: 24px; background: #0c1f17; color: #f2f2f2; font-family: Arial, sans-serif; }
+  body { margin: 0; padding: 24px; background: #0c1620; color: #f2f2f2; font-family: Arial, sans-serif; }
   h1 { font-size: 24px; margin: 0 0 16px 0; }
-  input[type=text] { width: 100%; box-sizing: border-box; font-size: 40px; text-transform: uppercase; letter-spacing: 8px; text-align: center; padding: 12px; border-radius: 10px; border: 2px solid #2f4a3c; background: #121c17; color: #ffd24a; }
-  button { width: 100%; font-size: 22px; padding: 16px; margin-top: 14px; border: 0; border-radius: 10px; background: #ffd24a; color: #0c1f17; font-weight: bold; }
+  input[type=text] { width: 100%; box-sizing: border-box; font-size: 40px; text-transform: uppercase; letter-spacing: 8px; text-align: center; padding: 12px; border-radius: 10px; border: 2px solid #2c4358; background: #101b26; color: #ffd24a; }
+  button { width: 100%; font-size: 22px; padding: 16px; margin-top: 14px; border: 0; border-radius: 10px; background: #ffd24a; color: #0c1620; font-weight: bold; }
   label { display: block; margin-top: 18px; font-size: 18px; }
   input[type=range] { width: 100%; }
   #status { margin-top: 18px; font-size: 18px; color: #9fe3a8; min-height: 24px; }
   #err { color: #ff8585; margin-top: 10px; }
-  #swing { margin-top: 14px; font-size: 40px; font-weight: bold; color: #5cc8ff; min-height: 50px; text-align: center; }
-  #vals { margin-top: 6px; font-size: 14px; color: #8fa89a; font-family: monospace; }
-  p.hint { color: #b8c9be; font-size: 16px; line-height: 1.4; }
+  #steps { margin-top: 16px; font-size: 64px; font-weight: bold; text-align: center; color: #5cc8ff; }
+  #steps small { display: block; font-size: 16px; font-weight: normal; color: #8fa6b9; }
+  #vals { margin-top: 6px; font-size: 14px; color: #8fa6b9; font-family: monospace; text-align: center; }
+  p.hint { color: #b3c4d4; font-size: 16px; line-height: 1.4; }
 </style>
 </head>
 <body>
@@ -24,85 +25,54 @@
 <button id="go">Conectar</button>
 <div id="status"></div>
 <div id="err"></div>
-<div id="swing"></div>
+<div id="steps">0<small>pasos detectados</small></div>
 <div id="vals"></div>
 
-<label>Sensibilidad del swing: <span id="sensv">6</span>
+<label>Sensibilidad de pasos: <span id="sensv">6</span>
   <input id="sens" type="range" min="1" max="10" value="6">
 </label>
-<label><input id="inv" type="checkbox"> Invertir izquierda/derecha</label>
-<label><input id="inv2" type="checkbox"> Invertir arriba/abajo (paleta)</label>
 
-<p class="hint">Sostén el celular plano, como una bandeja. Inclínalo hacia adelante o atrás para subir y bajar la paleta. Da un golpe rápido, como un raquetazo, para pegarle a la pelota.</p>
+<p class="hint">Lleva el celular en el bolsillo o sujétalo en la mano y corre en el lugar. El número de arriba debe subir con cada paso. Si cuenta de menos, sube la sensibilidad; si cuenta de más, bájala. Deja esta pantalla encendida.</p>
 
 <script>
 var $ = function (id) { return document.getElementById(id); };
-function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
-var ws = null, joined = false, sensorsOn = false;
-var lastSend = 0, lastSwing = 0, pending = false, peak = 0;
-var freezeUntil = 0, lastTy = 0, thr = 13;
+var ws = null, joined = false, want = false, everJoined = false, sensorsOn = false;
+var code = '', steps = 0, base = 9.8, armed = true, lastStep = 0, thr = 4, lastShow = 0, curD = 0;
 
 $('sens').oninput = function () {
   var s = parseInt($('sens').value, 10);
   $('sensv').innerHTML = s;
-  thr = 22 - s * 1.5;
+  thr = 7 - s * 0.5;
 };
 
-function sendTilt(extra) {
-  if (!ws || ws.readyState !== 1 || !joined) { return; }
-  var o = { type: 'd', x: lastTx, y: lastTy };
-  if (extra) { o.s = extra; }
-  ws.send(JSON.stringify(o));
+function send(o) {
+  if (ws && ws.readyState === 1 && joined) { ws.send(JSON.stringify(o)); }
 }
-
-var lastTx = 0;
 
 function onMotion(e) {
   var g = e.accelerationIncludingGravity;
   if (!g) { return; }
+  var mag = Math.sqrt((g.x || 0) * (g.x || 0) + (g.y || 0) * (g.y || 0) + (g.z || 0) * (g.z || 0));
+  base += (mag - base) * 0.05;
+  var d = Math.abs(mag - base);
+  curD = d;
   var now = Date.now();
 
-  // Inclinación (limitada a ~35 grados)
-  var tx = -(g.x || 0) / 9.8 / 0.6;
-  var ty = -(g.y || 0) / 9.8 / 0.6;
-  if ($('inv').checked) { tx = -tx; }
-  if ($('inv2').checked) { ty = -ty; }
-  tx = clamp(tx, -1, 1);
-  ty = clamp(ty, -1, 1);
-  lastTx = tx;
-  if (now >= freezeUntil) { lastTy = ty; }
-
-  // Fuerza del golpe (sin gravedad)
-  var lin = e.acceleration;
-  var mag;
-  if (lin && lin.x !== null && lin.x !== undefined) {
-    mag = Math.sqrt(lin.x * lin.x + lin.y * lin.y + lin.z * lin.z);
-  } else {
-    mag = Math.abs(Math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z) - 9.8);
+  if (armed && d > thr && now - lastStep > 220) {
+    armed = false;
+    lastStep = now;
+    steps++;
+    $('steps').firstChild.nodeValue = steps;
+    send({ type: 'd', s: 1 });
+    if (navigator.vibrate) { navigator.vibrate(15); }
+  } else if (!armed && d < thr * 0.7) {
+    armed = true;
   }
 
-  if (!pending && mag > thr && now - lastSwing > 450) {
-    pending = true;
-    peak = mag;
-    freezeUntil = now + 350;
-    setTimeout(function () {
-      var power = 0.2 + 0.8 * clamp((peak - thr) / 20, 0, 1);
-      sendTilt(power);
-      lastSwing = Date.now();
-      pending = false;
-      $('swing').innerHTML = 'Swing ' + Math.round(power * 100) + '%';
-      if (navigator.vibrate) { navigator.vibrate(30); }
-      setTimeout(function () { $('swing').innerHTML = ''; }, 500);
-    }, 60);
-  } else if (pending && mag > peak) {
-    peak = mag;
-  }
-
-  if (now - lastSend >= 30) {
-    lastSend = now;
-    sendTilt(0);
-    $('vals').innerHTML = 'fuerza ' + mag.toFixed(1) + '  (umbral ' + thr.toFixed(1) + ')';
+  if (now - lastShow > 150) {
+    lastShow = now;
+    $('vals').innerHTML = 'señal ' + d.toFixed(1) + ' / umbral ' + thr.toFixed(1);
   }
 }
 
@@ -110,6 +80,10 @@ function startSensors() {
   if (sensorsOn) { return; }
   sensorsOn = true;
   window.addEventListener('devicemotion', onMotion);
+  requestWake();
+}
+
+function requestWake() {
   try { if (navigator.wakeLock) { navigator.wakeLock.request('screen'); } } catch (e) {}
 }
 
@@ -121,35 +95,71 @@ function askPermission(cb) {
   } else { cb(); }
 }
 
+function openSocket() {
+  if (!want) { return; }
+  var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  var mine;
+  try { mine = new WebSocket(proto + location.host); }
+  catch (e) { setTimeout(openSocket, 2000); return; }
+  ws = mine;
+  mine.onopen = function () { mine.send(JSON.stringify({ type: 'join', code: code })); };
+  mine.onmessage = function (e) {
+    var m;
+    try { m = JSON.parse(e.data); } catch (x) { return; }
+    if (m.type === 'joined') {
+      joined = true;
+      everJoined = true;
+      $('err').innerHTML = '';
+      $('status').innerHTML = 'Conectado. ¡A correr!';
+      startSensors();
+    } else if (m.type === 'error') {
+      if (!everJoined) {
+        want = false;
+        $('status').innerHTML = '';
+        $('err').innerHTML = 'No hay ninguna TV con ese código. Revisa el código.';
+      }
+      try { mine.close(); } catch (x2) {}
+    } else if (m.type === 'hostleft') {
+      joined = false;
+      $('status').innerHTML = 'La TV se desconectó. Reintentando...';
+      try { mine.close(); } catch (x3) {}
+    }
+  };
+  mine.onclose = function () {
+    if (mine !== ws) { return; }
+    joined = false;
+    if (want) {
+      if (everJoined) { $('status').innerHTML = 'Reconectando...'; }
+      setTimeout(openSocket, 1500);
+    }
+  };
+  mine.onerror = function () {};
+}
+
 $('go').onclick = function () {
-  var code = $('code').value.toUpperCase().replace(/\s/g, '');
+  code = $('code').value.toUpperCase().replace(/\s/g, '');
   if (code.length !== 4) { $('err').innerHTML = 'Escribe el código de 4 letras que sale en la TV.'; return; }
   $('err').innerHTML = '';
   $('status').innerHTML = 'Conectando...';
   askPermission(function () {
-    if (ws) { try { ws.close(); } catch (e) {} }
+    want = true;
+    everJoined = false;
+    if (ws) { var old = ws; ws = null; try { old.close(); } catch (e) {} }
     joined = false;
-    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    ws = new WebSocket(proto + location.host);
-    ws.onopen = function () { ws.send(JSON.stringify({ type: 'join', code: code })); };
-    ws.onmessage = function (e) {
-      var m = JSON.parse(e.data);
-      if (m.type === 'joined') {
-        joined = true;
-        $('status').innerHTML = 'Conectado. ¡A jugar!';
-        startSensors();
-      } else if (m.type === 'error') {
-        $('status').innerHTML = '';
-        $('err').innerHTML = 'No hay ninguna TV con ese código. Revisa el código.';
-      } else if (m.type === 'hostleft') {
-        joined = false;
-        $('status').innerHTML = 'La TV se desconectó.';
-      }
-    };
-    ws.onclose = function () { if (joined) { joined = false; $('status').innerHTML = 'Desconectado.'; } };
-    ws.onerror = function () { $('err').innerHTML = 'No se pudo conectar al servidor.'; };
+    openSocket();
   });
 };
+
+// Señal de vida cada segundo
+setInterval(function () { send({ type: 'd', hb: 1 }); }, 1000);
+
+// Al volver a la página, reconectar si hace falta
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible' && want) {
+    requestWake();
+    if (!ws || ws.readyState > 1) { openSocket(); }
+  }
+});
 </script>
 </body>
 </html>

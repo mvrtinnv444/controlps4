@@ -2,15 +2,15 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<title>Ping-pong</title>
+<title>Carrera en el lugar</title>
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c1f17; font-family: Arial, sans-serif; color: #f2f2f2; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c1620; font-family: Arial, sans-serif; color: #f2f2f2; }
   canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
-  #panel { position: absolute; left: 50%; top: 50%; width: 620px; margin-left: -310px; margin-top: -200px; padding: 30px; box-sizing: border-box; background: #121c17; border: 2px solid #2f4a3c; border-radius: 16px; text-align: center; }
+  #panel { position: absolute; left: 50%; top: 50%; width: 620px; margin-left: -310px; margin-top: -200px; padding: 30px; box-sizing: border-box; background: #101b26; border: 2px solid #2c4358; border-radius: 16px; text-align: center; }
   #panel h1 { font-size: 28px; margin: 0 0 4px 0; }
   #code { font-size: 100px; font-weight: bold; letter-spacing: 12px; color: #ffd24a; margin: 8px 0; }
   #status { font-size: 22px; color: #9fe3a8; margin-bottom: 14px; }
-  #ctrlurl { font-size: 18px; color: #b8c9be; }
+  #ctrlurl { font-size: 18px; color: #b3c4d4; }
   #fatal { color: #ff8585; font-size: 20px; margin-top: 10px; }
 </style>
 </head>
@@ -27,11 +27,14 @@
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var W = 1280, H = 720;
+  var W = 1280, H = 720, GROUND = 540;
   var canvas = $('c');
   var ctx = canvas.getContext('2d');
-
   $('ctrlurl').innerHTML = 'Control: ' + location.host + '/control.html';
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function mod(a, n) { return ((a % n) + n) % n; }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
 
   // ---------- Código de sala ----------
   var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -39,182 +42,190 @@
   for (var j = 0; j < 4; j++) { code += chars.charAt(Math.floor(Math.random() * chars.length)); }
   $('code').innerHTML = code;
 
-  // ---------- Constantes del juego ----------
-  var PX = 70, CX = W - 70;          // posición X de las paletas
-  var PH = 130, PW = 16;             // tamaño de paleta
-  var BR = 12;                       // radio de la pelota
-  var TOP = 70, BOT = H - 40;        // límites de la mesa
-  var WIN = 7;
-
-  function rand(a, b) { return a + Math.random() * (b - a); }
-  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  // ---------- Configuración del entrenamiento ----------
+  var TOTAL = 180;            // segundos totales
+  var CYCLE = 60;             // 40 s trote + 20 s sprint
+  var TROTE_LEN = 40;
+  var TARGET_TROTE = 2.2;     // pasos por segundo
+  var TARGET_SPRINT = 3.0;
+  var MAX_CAD = 4.5;
+  var M_PER_STEP = 0.8;
 
   // ---------- Estado ----------
   var connected = false;
-  var state = 'wait';                // wait, serve, play, point, over
-  var scoreP = 0, scoreC = 0;
-  var pY = H / 2, targetY = H / 2, cY = H / 2, cpuErr = 0;
-  var ball = { x: 0, y: 0, vx: 0, vy: 0 };
-  var serveBy = 'p', timer = 0, swingT = 0, msg = '', lastTiltX = 0;
+  var state = 'wait';         // wait, ready, run, over
+  var t = 0, distance = 0, totalSteps = 0, zoneTime = 0, maxCad = 0, overLock = 0;
+  var stepTimes = [];
+  var cadence = 0;
+  var scroll = 0, ph = 0, phTarget = 0, flashT = 0;
 
-  function resetGame() {
-    scoreP = 0; scoreC = 0; serveBy = 'p';
-    startServe();
-  }
-  function startServe() {
-    state = 'serve';
-    timer = 1.0;
-    msg = '';
+  function phaseInfo() {
+    var c = t % CYCLE;
+    if (c < TROTE_LEN) { return { name: 'TROTE', target: TARGET_TROTE, left: TROTE_LEN - c, sprint: false }; }
+    return { name: 'SPRINT', target: TARGET_SPRINT, left: CYCLE - c, sprint: true };
   }
 
-  function launchFromCpu() {
-    ball.vx = -460;
-    ball.vy = rand(-160, 160);
-    state = 'play';
+  function countSteps(win) {
+    var now = Date.now() / 1000, n = 0;
+    for (var i = 0; i < stepTimes.length; i++) { if (now - stepTimes[i] <= win) { n++; } }
+    return n;
   }
 
-  function point(winner) {
-    if (winner === 'p') { scoreP++; serveBy = 'p'; } else { scoreC++; serveBy = 'c'; }
-    if (scoreP >= WIN || scoreC >= WIN) {
-      state = 'over';
-      msg = (scoreP > scoreC ? '¡Ganaste!' : 'Perdiste') + '  Haz un swing para jugar otra vez';
-    } else {
-      state = 'point';
-      timer = 1.2;
-      msg = winner === 'p' ? 'Punto para ti' : 'Punto del rival';
-    }
+  function startRun() {
+    state = 'run';
+    t = 0; distance = 0; totalSteps = 0; zoneTime = 0; maxCad = 0;
   }
 
-  // ---------- Swing del jugador ----------
-  function onSwing(power, tiltX) {
-    if (!connected) { return; }
-    swingT = 0.18;
-    if (state === 'over') { resetGame(); return; }
-    if (state === 'serve' && serveBy === 'p' && timer <= 0) {
-      ball.vx = 520 + power * 300;
-      ball.vy = clamp(tiltX * 260 + rand(-80, 80), -500, 500);
-      state = 'play';
-      return;
-    }
-    if (state === 'play' && ball.vx < 0 &&
-        ball.x < PX + 150 && ball.x > PX - 40 &&
-        Math.abs(ball.y - pY) < PH / 2 + 40) {
-      var speed = 540 + power * 520;
-      ball.vx = speed;
-      ball.vy = clamp((ball.y - pY) * 5 + tiltX * 300, -720, 720);
-      ball.x = PX + PW / 2 + BR + 2;
+  function onStep() {
+    var now = Date.now() / 1000;
+    stepTimes.push(now);
+    while (stepTimes.length && now - stepTimes[0] > 5) { stepTimes.shift(); }
+    phTarget += Math.PI;
+    if (state === 'run') { totalSteps++; }
+    if ((state === 'ready' || (state === 'over' && overLock <= 0)) && countSteps(3) >= 4) {
+      startRun();
     }
   }
 
   // ---------- Actualización ----------
   function update(dt) {
-    var minY = TOP + PH / 2, maxY = BOT - PH / 2;
-    pY += (targetY - pY) * Math.min(1, dt * 14);
-    pY = clamp(pY, minY, maxY);
-    if (swingT > 0) { swingT -= dt; }
+    cadence = countSteps(2.5) / 2.5;
+    if (state === 'over' && overLock > 0) { overLock -= dt; }
+    ph += (phTarget - ph) * Math.min(1, dt * 16);
+    scroll += cadence * 170 * dt;
 
-    if (state === 'point') {
-      timer -= dt;
-      if (timer <= 0) { startServe(); }
-      return;
+    if (state === 'run') {
+      t += dt;
+      var info = phaseInfo();
+      var inZone = cadence >= info.target;
+      distance += cadence * M_PER_STEP * (inZone ? 1.5 : 1) * dt;
+      if (inZone) { zoneTime += dt; }
+      if (cadence > maxCad) { maxCad = cadence; }
+      if (t >= TOTAL) { state = 'over'; overLock = 2.5; }
     }
-
-    if (state === 'serve') {
-      timer -= dt;
-      if (serveBy === 'p') {
-        ball.x = PX + 40; ball.y = pY;
-        if (timer <= 0) { msg = 'Haz un swing para sacar'; }
-      } else {
-        // El rival saca solo
-        cY += (H / 2 - cY) * Math.min(1, dt * 4);
-        ball.x = CX - 40; ball.y = cY;
-        if (timer <= -0.6) { msg = ''; launchFromCpu(); }
-      }
-      return;
-    }
-
-    if (state !== 'play') { return; }
-
-    // Pelota
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-    if (ball.y < TOP + BR) { ball.y = TOP + BR; ball.vy = Math.abs(ball.vy); }
-    if (ball.y > BOT - BR) { ball.y = BOT - BR; ball.vy = -Math.abs(ball.vy); }
-
-    // Rival (CPU)
-    var goal = ball.vx > 0 ? ball.y + cpuErr : H / 2;
-    var step = 400 * dt;
-    if (Math.abs(goal - cY) < step) { cY = goal; }
-    else { cY += goal > cY ? step : -step; }
-    cY = clamp(cY, minY, maxY);
-
-    if (ball.vx > 0 && ball.x >= CX - PW / 2 - BR && ball.x <= CX + 12 &&
-        Math.abs(ball.y - cY) < PH / 2 + BR) {
-      var sp = Math.min(1100, Math.abs(ball.vx) * 1.05 + 10);
-      ball.vx = -sp;
-      ball.vy = clamp((ball.y - cY) * 4 + rand(-120, 120), -720, 720);
-      ball.x = CX - PW / 2 - BR - 1;
-      cpuErr = rand(-60, 60);
-    }
-
-    if (ball.x > W + 30) { point('p'); }
-    else if (ball.x < -30) { point('c'); }
   }
 
   // ---------- Dibujo ----------
-  function draw() {
-    ctx.fillStyle = '#0c1f17';
-    ctx.fillRect(0, 0, W, H);
+  function line(x1, y1, x2, y2, w, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
 
-    // Mesa
-    ctx.fillStyle = '#17513a';
-    ctx.fillRect(30, TOP, W - 60, BOT - TOP);
-    ctx.strokeStyle = '#e8f0ea';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(30, TOP, W - 60, BOT - TOP);
-    ctx.lineWidth = 3;
-    for (var y = TOP + 6; y < BOT; y += 28) {
-      ctx.beginPath();
-      ctx.moveTo(W / 2, y);
-      ctx.lineTo(W / 2, y + 14);
-      ctx.stroke();
+  function drawRunner() {
+    var x = 430;
+    var bounce = Math.abs(Math.sin(ph)) * 12;
+    var hipY = GROUND + 20 - bounce;
+    var a = Math.sin(ph) * 0.9;
+    var lean = 0.12 + Math.min(cadence, 4) * 0.04;
+    var shX = x + Math.sin(lean) * 90, shY = hipY - Math.cos(lean) * 90;
+    var body = '#1b2a38', skin = '#f2c9a0', shirt = '#ff6b4a';
+    // piernas
+    line(x, hipY, x + Math.sin(a) * 100, hipY + Math.cos(a) * 100, 16, body);
+    line(x, hipY, x + Math.sin(-a) * 100, hipY + Math.cos(-a) * 100, 16, '#324a60');
+    // torso
+    line(x, hipY, shX, shY, 26, shirt);
+    // brazos
+    line(shX, shY, shX + Math.sin(-a) * 70, shY + Math.cos(-a) * 70, 12, skin);
+    line(shX, shY, shX + Math.sin(a) * 70, shY + Math.cos(a) * 70, 12, skin);
+    // cabeza
+    ctx.fillStyle = skin;
+    ctx.beginPath(); ctx.arc(shX + 8, shY - 30, 22, 0, Math.PI * 2); ctx.fill();
+    // sombra
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath(); ctx.arc(x, GROUND + 125, 55, 0, Math.PI * 2); ctx.save(); ctx.restore(); ctx.fill();
+  }
+
+  function drawScene(sprint) {
+    ctx.fillStyle = sprint ? '#f6a46c' : '#8fd3ff';
+    ctx.fillRect(0, 0, W, GROUND);
+    ctx.fillStyle = sprint ? '#ffe2a8' : '#fff6c9';
+    ctx.beginPath(); ctx.arc(1050, 140, 60, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = sprint ? '#c97a5a' : '#6fa7c9';
+    for (var x = -300; x < W + 300; x += 300) {
+      var sx = x - mod(scroll * 0.15, 300);
+      ctx.beginPath(); ctx.moveTo(sx, GROUND); ctx.lineTo(sx + 150, GROUND - 170); ctx.lineTo(sx + 300, GROUND); ctx.fill();
     }
+    for (var k = -260; k < W + 260; k += 260) {
+      var tx = k - mod(scroll * 0.5, 260);
+      ctx.fillStyle = '#5b3f2b'; ctx.fillRect(tx + 38, GROUND - 60, 14, 60);
+      ctx.fillStyle = sprint ? '#4f7a3d' : '#2f8f4e';
+      ctx.beginPath(); ctx.arc(tx + 45, GROUND - 85, 42, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#b5543a';
+    ctx.fillRect(0, GROUND, W, H - GROUND);
+    ctx.fillStyle = '#e8e3d8';
+    for (var l = -140; l < W + 140; l += 140) {
+      var lx = l - mod(scroll, 140);
+      ctx.fillRect(lx, GROUND + 70, 70, 6);
+      ctx.fillRect(lx, GROUND + 140, 70, 6);
+    }
+  }
 
-    // Marcador
-    ctx.fillStyle = '#f2f2f2';
-    ctx.font = 'bold 44px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText(scoreP + '   -   ' + scoreC, W / 2, 50);
-    ctx.font = '20px Arial';
-    ctx.fillStyle = '#9fb8a8';
+  function drawHud() {
     ctx.textAlign = 'left';
-    ctx.fillText('Tú', 40, 50);
+    ctx.fillStyle = '#10202e';
+    ctx.font = 'bold 40px Arial';
+    var left = Math.max(0, Math.ceil(TOTAL - t));
+    ctx.fillText(Math.floor(left / 60) + ':' + pad(left % 60), 40, 60);
+    ctx.font = '20px Arial';
+    ctx.fillText('tiempo', 40, 88);
+
     ctx.textAlign = 'right';
-    ctx.fillText('Rival', W - 40, 50);
+    ctx.font = 'bold 40px Arial';
+    ctx.fillText(Math.floor(distance) + ' m', W - 40, 60);
+    ctx.font = '20px Arial';
+    ctx.fillText('distancia', W - 40, 88);
 
-    // Paletas
-    var sw = swingT > 0 ? 22 : 0;
-    ctx.fillStyle = swingT > 0 ? '#ffffff' : '#5cc8ff';
-    ctx.fillRect(PX - PW / 2 + sw, pY - PH / 2, PW, PH);
-    ctx.fillStyle = '#ff7a6b';
-    ctx.fillRect(CX - PW / 2, cY - PH / 2, PW, PH);
+    var info = phaseInfo();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 54px Arial';
+    ctx.fillStyle = info.sprint ? '#b3261e' : '#10202e';
+    ctx.fillText(info.name, W / 2, 62);
+    ctx.font = '22px Arial';
+    ctx.fillStyle = '#10202e';
+    ctx.fillText('Meta: ' + Math.round(info.target * 60) + ' pasos/min  ·  cambia en ' + Math.ceil(info.left) + ' s', W / 2, 94);
 
-    // Pelota
-    if (state === 'play' || state === 'serve' || state === 'point') {
-      if (!(state === 'serve' && serveBy === 'c' && timer > 0)) {
-        ctx.fillStyle = '#ffd24a';
-        ctx.beginPath();
-        ctx.arc(ball.x, ball.y, BR, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    // Barra de cadencia
+    var bx = 290, by = 650, bw = 700, bh = 30;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(bx, by, bw, bh);
+    var inZone = cadence >= info.target;
+    ctx.fillStyle = inZone ? '#4cd070' : '#ffd24a';
+    ctx.fillRect(bx, by, bw * clamp(cadence / MAX_CAD, 0, 1), bh);
+    var mx = bx + bw * (info.target / MAX_CAD);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(mx - 2, by - 8, 4, bh + 16);
+    ctx.font = 'bold 24px Arial';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.fillText(Math.round(cadence * 60) + ' pasos/min' + (inZone ? '  ·  ¡En zona! x1.5' : ''), W / 2, by - 16);
+  }
+
+  function bigText(lines) {
+    ctx.fillStyle = 'rgba(8,16,24,0.7)';
+    ctx.fillRect(240, 200, 800, 260);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    for (var i = 0; i < lines.length; i++) {
+      ctx.font = (i === 0 ? 'bold 46px' : '26px') + ' Arial';
+      ctx.fillText(lines[i], W / 2, 270 + i * 52);
     }
+  }
 
-    // Mensaje
-    if (msg) {
-      ctx.fillStyle = '#f2f2f2';
-      ctx.font = 'bold 36px Arial';
-      ctx.textAlign = 'center';
-      ctx.fillText(msg, W / 2, H / 2 + 12);
+  function draw() {
+    var sprint = (state === 'run') && phaseInfo().sprint;
+    drawScene(sprint);
+    drawRunner();
+    drawHud();
+    if (state === 'ready') {
+      bigText(['Empieza a correr en el lugar', 'Con 4 pasos arranca la carrera', 'Trote 40 s + sprint 20 s, 3 rondas']);
+    } else if (state === 'over') {
+      var pct = Math.round(100 * zoneTime / TOTAL);
+      bigText(['¡Terminaste!  ' + Math.floor(distance) + ' m',
+               totalSteps + ' pasos  ·  mejor ritmo ' + Math.round(maxCad * 60) + ' pasos/min',
+               pct + '% del tiempo en zona',
+               overLock > 0 ? '' : 'Corre 4 pasos para otra carrera']);
     }
   }
 
@@ -226,7 +237,7 @@
     last = now;
     if (connected) { update(dt); }
     draw();
-  }, 16);
+  }, 20);
 
   // ---------- Red ----------
   function showPanel(show) { $('panel').style.display = show ? 'block' : 'none'; }
@@ -251,27 +262,23 @@
       var m;
       try { m = JSON.parse(e.data); } catch (x) { return; }
       if (m.type === 'ready') {
-        $('status').innerHTML = 'Esperando al celular...';
+        $('status').innerHTML = connected ? 'Celular desconectado. Reconectando...' : 'Esperando al celular...';
       } else if (m.type === 'joined') {
         connected = true;
         showPanel(false);
-        resetGame();
+        if (state === 'wait') { state = 'ready'; }
       } else if (m.type === 'ctrlleft') {
         connected = false;
-        state = 'wait';
-        $('status').innerHTML = 'Celular desconectado. Vuelve a conectar.';
+        $('status').innerHTML = 'Celular desconectado. Reconectando... (el juego está en pausa)';
         showPanel(true);
       } else if (m.type === 'd') {
-        targetY = H / 2 + clamp(m.y, -1, 1) * (H / 2 - TOP - 20);
-        lastTiltX = clamp(m.x, -1, 1);
-        if (m.s > 0) { onSwing(m.s, lastTiltX); }
+        if (m.s) { onStep(); }
       }
     };
     ws.onclose = function () {
       connected = false;
-      state = 'wait';
       showPanel(true);
-      $('status').innerHTML = 'Reconectando...';
+      $('status').innerHTML = 'Reconectando con el servidor...';
       setTimeout(connect, 2000);
     };
     ws.onerror = function () {
