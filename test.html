@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Prueba de rendimiento PS4</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b0f14; color: #e8eef4; font-family: Arial, sans-serif; }
+  #left { position: absolute; left: 30px; top: 20px; width: 700px; }
+  h1 { font-size: 30px; margin: 0 0 10px 0; }
+  #out div { font-size: 21px; line-height: 1.35; margin-bottom: 4px; }
+  .ok { color: #7be08f; } .mid { color: #ffd24a; } .no { color: #ff8585; } .dim { color: #8fa3b5; } .head { color: #ffffff; font-weight: bold; margin-top: 10px; }
+  #right { position: absolute; left: 760px; top: 20px; width: 480px; }
+  #now { font-size: 22px; color: #ffd24a; margin-bottom: 8px; min-height: 28px; }
+  canvas { width: 480px; height: 270px; background: #000; display: none; border: 2px solid #2c4358; }
+  #summary { margin-top: 18px; font-size: 22px; line-height: 1.4; }
+  #summary div { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div id="left">
+  <h1>Prueba de rendimiento</h1>
+  <div id="out"></div>
+</div>
+<div id="right">
+  <div id="now">Iniciando...</div>
+  <canvas id="c2" width="1280" height="720"></canvas>
+  <canvas id="cg" width="1280" height="720"></canvas>
+  <div id="summary"></div>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var now = (window.performance && performance.now) ? function () { return performance.now(); } : function () { return Date.now(); };
+  var raf = window.requestAnimationFrame || window.webkitRequestAnimationFrame || function (cb) { return setTimeout(function () { cb(now()); }, 16); };
+  var out = $('out');
+  var R = {};   // resultados
+
+  function log(text, cls) {
+    var d = document.createElement('div');
+    d.className = cls || '';
+    d.innerHTML = text;
+    out.appendChild(d);
+  }
+  function fpsClass(f) { return f >= 55 ? 'ok' : (f >= 30 ? 'mid' : 'no'); }
+  function status(t) { $('now').innerHTML = t; }
+  window.onerror = function (m) { log('Error: ' + m, 'no'); };
+
+  // ---------- Medidor de FPS ----------
+  function measure(label, seconds, frameFn, done) {
+    var start = now(), last = start, frames = 0, worst = 0;
+    status('Probando: ' + label);
+    function loop() {
+      var t = now();
+      var dt = t - last; last = t;
+      if (frames > 2 && dt > worst) { worst = dt; }
+      try { frameFn((t - start) / 1000); }
+      catch (e) { log(label + ': error ' + e, 'no'); done(null); return; }
+      frames++;
+      if (t - start >= seconds * 1000) {
+        done({ fps: frames / ((t - start) / 1000), worst: worst });
+        return;
+      }
+      raf(loop);
+    }
+    raf(loop);
+  }
+  function report(label, key, res) {
+    if (!res) { R[key] = 0; return; }
+    R[key] = res.fps;
+    log(label + ': <b>' + Math.round(res.fps) + ' FPS</b>  (peor cuadro ' + Math.round(res.worst) + ' ms)', fpsClass(res.fps));
+  }
+
+  // ---------- Información ----------
+  function info() {
+    log('Información', 'head');
+    log('Pantalla: ' + screen.width + 'x' + screen.height + '  ·  ventana: ' + window.innerWidth + 'x' + window.innerHeight + '  ·  DPR ' + (window.devicePixelRatio || 1), 'dim');
+    log('requestAnimationFrame: ' + (window.requestAnimationFrame || window.webkitRequestAnimationFrame ? 'sí' : 'no'), 'dim');
+    log('Navegador: ' + navigator.userAgent, 'dim');
+  }
+
+  // ---------- Canvas 2D ----------
+  var c2 = $('c2'), g2 = c2.getContext('2d');
+  var colors = ['#ff6b4a', '#ffd24a', '#5cc8ff', '#7be08f', '#c79bff', '#ffffff'];
+  var objs = [], i;
+  for (i = 0; i < 150; i++) {
+    objs.push({ x: Math.random() * 1280, y: Math.random() * 720, vx: (Math.random() - 0.5) * 300, vy: (Math.random() - 0.5) * 300, r: 8 + Math.random() * 22, c: colors[i % colors.length] });
+  }
+  var sprite = document.createElement('canvas');
+  sprite.width = 64; sprite.height = 64;
+  (function () {
+    var s = sprite.getContext('2d');
+    var g = s.createRadialGradient(32, 32, 4, 32, 32, 30);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#3a8dff');
+    s.fillStyle = g; s.beginPath(); s.arc(32, 32, 30, 0, 6.2832); s.fill();
+    s.fillStyle = '#ff6b4a'; s.fillRect(24, 10, 16, 44);
+  })();
+
+  var lastT = 0;
+  function shapesFrame(w, h) {
+    var grad = g2.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, '#244a6b'); grad.addColorStop(1, '#0d1b28');
+    var sx = w / 1280, sy = h / 720;
+    return function (t) {
+      var dt = Math.min(0.05, t - lastT); lastT = t;
+      g2.globalAlpha = 1;
+      g2.fillStyle = grad; g2.fillRect(0, 0, w, h);
+      for (var k = 0; k < objs.length; k++) {
+        var o = objs[k];
+        o.x += o.vx * dt; o.y += o.vy * dt;
+        if (o.x < 0 || o.x > 1280) { o.vx = -o.vx; }
+        if (o.y < 0 || o.y > 720) { o.vy = -o.vy; }
+        g2.globalAlpha = 0.8;
+        g2.fillStyle = o.c;
+        g2.beginPath(); g2.arc(o.x * sx, o.y * sy, o.r * sx, 0, 6.2832); g2.fill();
+        g2.save();
+        g2.translate(o.x * sx, o.y * sy); g2.rotate(t + k);
+        g2.fillRect(-o.r * sx, -o.r * sx / 2, o.r * 2 * sx, o.r * sx);
+        g2.restore();
+      }
+      g2.globalAlpha = 1;
+    };
+  }
+  function spritesFrame(w, h) {
+    return function (t) {
+      g2.fillStyle = '#0d1b28'; g2.fillRect(0, 0, w, h);
+      for (var k = 0; k < 300; k++) {
+        var x = (Math.sin(t * 0.7 + k) * 0.5 + 0.5) * (w - 64);
+        var y = (Math.cos(t * 0.5 + k * 1.3) * 0.5 + 0.5) * (h - 64);
+        g2.save();
+        g2.translate(x + 32, y + 32); g2.rotate(t + k);
+        g2.drawImage(sprite, -32, -32);
+        g2.restore();
+      }
+    };
+  }
+  function canvasTest(label, key, w, h, kind, done) {
+    c2.style.display = 'block'; $('cg').style.display = 'none';
+    c2.width = w; c2.height = h; lastT = 0;
+    var fn = kind === 'sprites' ? spritesFrame(w, h) : shapesFrame(w, h);
+    measure(label, 4, fn, function (res) { report(label, key, res); done(); });
+  }
+
+  // ---------- WebGL ----------
+  var gl = null, glInfo = '';
+  function mul(a, b) {
+    var o = new Array(16);
+    for (var i = 0; i < 4; i++) { for (var j = 0; j < 4; j++) {
+      var s = 0;
+      for (var k = 0; k < 4; k++) { s += a[k * 4 + j] * b[i * 4 + k]; }
+      o[i * 4 + j] = s;
+    } }
+    return o;
+  }
+  function persp(fovy, asp, n, f) {
+    var q = 1 / Math.tan(fovy / 2);
+    return [q / asp, 0, 0, 0, 0, q, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0];
+  }
+  function trans(x, y, z) { return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]; }
+  function rotY(a) { var c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; }
+  function rotX(a) { var c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; }
+
+  function shader(type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { throw new Error('shader: ' + gl.getShaderInfoLog(s)); }
+    return s;
+  }
+
+  var prog, uMVP, uModel, uColor, aPos, aNor, cube, terrain;
+
+  function makeMesh(verts, idx) {
+    var vb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    var ib = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    return { vb: vb, ib: ib, n: idx.length };
+  }
+  function bindMesh(m) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
+    gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aNor);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(aNor, 3, gl.FLOAT, false, 24, 12);
+  }
+
+  function glInit() {
+    var cv = $('cg');
+    var names = ['webgl2', 'webgl', 'experimental-webgl'], used = '';
+    for (var n = 0; n < names.length && !gl; n++) {
+      try { gl = cv.getContext(names[n], { antialias: false }); if (gl) { used = names[n]; } } catch (e) {}
+    }
+    log('WebGL', 'head');
+    if (!gl) { log('WebGL: <b>NO disponible</b>', 'no'); return false; }
+    var ext = null;
+    try { ext = gl.getExtension('WEBGL_debug_renderer_info'); } catch (e2) {}
+    log('WebGL: <b>sí</b> (' + used + ', ' + gl.getParameter(gl.VERSION) + ')', 'ok');
+    if (ext) { log('GPU: ' + gl.getParameter(ext.UNMASKED_RENDERER_WEBGL), 'dim'); }
+    log('Textura máxima: ' + gl.getParameter(gl.MAX_TEXTURE_SIZE) + ' px', 'dim');
+
+    var vs = 'attribute vec3 aPos; attribute vec3 aNor; uniform mat4 uMVP; uniform mat4 uModel; varying vec3 vN;' +
+             'void main(){ vN = (uModel * vec4(aNor, 0.0)).xyz; gl_Position = uMVP * vec4(aPos, 1.0); }';
+    var fs = 'precision mediump float; varying vec3 vN; uniform vec3 uColor;' +
+             'void main(){ float l = max(dot(normalize(vN), normalize(vec3(0.4, 0.8, 0.5))), 0.0);' +
+             'gl_FragColor = vec4(uColor * (0.35 + 0.65 * l), 1.0); }';
+    prog = gl.createProgram();
+    gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { throw new Error('link: ' + gl.getProgramInfoLog(prog)); }
+    gl.useProgram(prog);
+    uMVP = gl.getUniformLocation(prog, 'uMVP');
+    uModel = gl.getUniformLocation(prog, 'uModel');
+    uColor = gl.getUniformLocation(prog, 'uColor');
+    aPos = gl.getAttribLocation(prog, 'aPos');
+    aNor = gl.getAttribLocation(prog, 'aNor');
+
+    // Cubo
+    var faces = [
+      [[0, 0, 1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]],
+      [[0, 0, -1], [1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]],
+      [[1, 0, 0], [1, -1, 1], [1, -1, -1], [1, 1, -1], [1, 1, 1]],
+      [[-1, 0, 0], [-1, -1, -1], [-1, -1, 1], [-1, 1, 1], [-1, 1, -1]],
+      [[0, 1, 0], [-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]],
+      [[0, -1, 0], [-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]]
+    ];
+    var cv2 = [], ci = [], f, v;
+    for (f = 0; f < 6; f++) {
+      var b = cv2.length / 6;
+      for (v = 1; v <= 4; v++) { cv2.push(faces[f][v][0], faces[f][v][1], faces[f][v][2], faces[f][0][0], faces[f][0][1], faces[f][0][2]); }
+      ci.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    cube = makeMesh(cv2, ci);
+
+    // Terreno (~39 mil triángulos)
+    var nx = 200, nz = 100, sp = 0.3, tv = [], ti = [], x, z;
+    for (z = 0; z < nz; z++) { for (x = 0; x < nx; x++) {
+      var wx = x * sp, wz = z * sp;
+      var h = Math.sin(wx * 0.5) * 0.8 + Math.cos(wz * 0.4) * 0.8;
+      var dx = Math.cos(wx * 0.5) * 0.4, dz = -Math.sin(wz * 0.4) * 0.32;
+      var len = Math.sqrt(dx * dx + 1 + dz * dz);
+      tv.push(wx, h, wz, -dx / len, 1 / len, -dz / len);
+    } }
+    for (z = 0; z < nz - 1; z++) { for (x = 0; x < nx - 1; x++) {
+      var a = z * nx + x, bb = a + 1, c = a + nx, d = c + 1;
+      ti.push(a, c, bb, bb, c, d);
+    } }
+    terrain = makeMesh(tv, ti);
+    return true;
+  }
+
+  function glBegin() {
+    $('cg').style.display = 'block'; c2.style.display = 'none';
+    gl.viewport(0, 0, 1280, 720);
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(prog);
+  }
+  function glClear() {
+    gl.clearColor(0.05, 0.1, 0.15, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+
+  function glTestCubes(done) {
+    glBegin();
+    var P = persp(1.05, 1280 / 720, 0.1, 100), V = trans(0, 0, -30), VP = mul(P, V);
+    bindMesh(cube);
+    measure('3D: 200 cubos (200 llamadas, 2.4k triángulos)', 4, function (t) {
+      glClear();
+      for (var k = 0; k < 200; k++) {
+        var cx = k % 20, ry = Math.floor(k / 20);
+        var M = mul(trans((cx - 9.5) * 2.2, (ry - 4.5) * 2.2, 0), mul(rotY(t + k * 0.1), rotX(t * 0.7 + k * 0.1)));
+        gl.uniformMatrix4fv(uMVP, false, new Float32Array(mul(VP, M)));
+        gl.uniformMatrix4fv(uModel, false, new Float32Array(M));
+        gl.uniform3f(uColor, 0.4 + 0.6 * ((k * 37) % 10) / 10, 0.5 + 0.5 * ((k * 17) % 10) / 10, 0.9 - 0.5 * ((k * 7) % 10) / 10);
+        gl.drawElements(gl.TRIANGLES, cube.n, gl.UNSIGNED_SHORT, 0);
+      }
+    }, function (res) { report('3D: 200 cubos (200 llamadas, 2.4k triángulos)', 'glA', res); done(); });
+  }
+
+  function glTestTerrain(done) {
+    glBegin();
+    var P = persp(1.05, 1280 / 720, 0.1, 100), V = trans(0, -6, -22), VP = mul(P, V);
+    bindMesh(terrain);
+    gl.uniform3f(uColor, 0.35, 0.8, 0.5);
+    measure('3D: terreno de 39 mil triángulos (1 llamada)', 4, function (t) {
+      glClear();
+      var M = mul(rotY(t * 0.3), trans(-30, 0, -15));
+      gl.uniformMatrix4fv(uMVP, false, new Float32Array(mul(VP, M)));
+      gl.uniformMatrix4fv(uModel, false, new Float32Array(M));
+      gl.drawElements(gl.TRIANGLES, terrain.n, gl.UNSIGNED_SHORT, 0);
+    }, function (res) { report('3D: terreno de 39 mil triángulos (1 llamada)', 'glB', res); done(); });
+  }
+
+  // ---------- three.js ----------
+  function threeTest(done) {
+    status('Probando: cargar three.js');
+    log('three.js (librería 3D)', 'head');
+    var finished = false;
+    function end() { if (!finished) { finished = true; done(); } }
+    var s = document.createElement('script');
+    var timer = setTimeout(function () { log('three.js: no cargó (tiempo agotado)', 'no'); R.three = 0; end(); }, 9000);
+    s.onload = function () {
+      clearTimeout(timer);
+      try {
+        var cv = document.createElement('canvas');
+        new THREE.WebGLRenderer({ canvas: cv });
+        log('three.js r' + THREE.REVISION + ': carga y crea el motor OK', 'ok');
+        R.three = 1;
+      } catch (e) { log('three.js cargó pero falló al iniciar: ' + e, 'no'); R.three = 0; }
+      end();
+    };
+    s.onerror = function () { clearTimeout(timer); log('three.js: no se pudo descargar', 'no'); R.three = 0; end(); };
+    s.src = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
+    document.head.appendChild(s);
+  }
+
+  // ---------- Resumen ----------
+  function summarize() {
+    status('Prueba terminada');
+    $('cg').style.display = 'none'; c2.style.display = 'none';
+    var s = $('summary'), html = '<div class="head">Resumen</div>';
+    function row(t, c) { html += '<div class="' + c + '">' + t + '</div>'; }
+    if (R.c2a >= 50) { row('2D: fluido', 'ok'); } else if (R.c2a >= 30) { row('2D: aceptable, hay que optimizar', 'mid'); } else { row('2D: pesado, hay que bajar resolución', 'no'); }
+    if (!gl) { row('3D: no disponible (sin WebGL)', 'no'); }
+    else {
+      var m = Math.min(R.glA || 0, R.glB || 0);
+      if (m >= 45) { row('3D low-poly: viable', 'ok'); }
+      else if (m >= 28) { row('3D: viable con modelos muy simples', 'mid'); }
+      else { row('3D: no recomendable', 'no'); }
+    }
+    row('Tómale una foto a la pantalla y mándamela.', 'dim');
+    s.innerHTML = html;
+  }
+
+  // ---------- Ejecución en secuencia ----------
+  var steps = [
+    function (n) { info(); n(); },
+    function (n) { log('Canvas 2D', 'head'); n(); },
+    function (n) { canvasTest('2D 1280x720, 150 formas', 'c2a', 1280, 720, 'shapes', n); },
+    function (n) { canvasTest('2D 1280x720, 300 sprites', 'c2b', 1280, 720, 'sprites', n); },
+    function (n) { canvasTest('2D 960x540, 150 formas', 'c2c', 960, 540, 'shapes', n); },
+    function (n) {
+      try { if (glInit()) { glTestCubes(function () { glTestTerrain(n); }); } else { n(); } }
+      catch (e) { log('Error en WebGL: ' + e, 'no'); n(); }
+    },
+    function (n) { threeTest(n); },
+    function (n) { summarize(); }
+  ];
+  var idx = 0;
+  function next() {
+    if (idx >= steps.length) { return; }
+    var s = steps[idx++];
+    setTimeout(function () { s(next); }, 400);
+  }
+  next();
+})();
+</script>
+</body>
+</html>
