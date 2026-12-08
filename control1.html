@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control</title>
+<style>
+  body { margin: 0; padding: 24px; background: #14181f; color: #f2f2f2; font-family: Arial, sans-serif; }
+  h1 { font-size: 24px; margin: 0 0 16px 0; }
+  input[type=text] { width: 100%; box-sizing: border-box; font-size: 40px; text-transform: uppercase; letter-spacing: 8px; text-align: center; padding: 12px; border-radius: 10px; border: 2px solid #3a4558; background: #1c222c; color: #ffd24a; }
+  button { width: 100%; font-size: 22px; padding: 16px; margin-top: 14px; border: 0; border-radius: 10px; background: #ffd24a; color: #14181f; font-weight: bold; }
+  label { display: block; margin-top: 18px; font-size: 18px; }
+  #status { margin-top: 18px; font-size: 18px; color: #9fe3a8; min-height: 24px; }
+  #err { color: #ff8585; margin-top: 10px; }
+  #vals { margin-top: 12px; font-size: 16px; color: #b8c0cc; font-family: monospace; }
+</style>
+</head>
+<body>
+<h1>Control</h1>
+<input id="code" type="text" maxlength="4" placeholder="CÓDIGO" autocomplete="off">
+<button id="go">Conectar</button>
+<label><input id="inv" type="checkbox"> Invertir izquierda/derecha</label>
+<label><input id="inv2" type="checkbox"> Invertir arriba/abajo</label>
+<div id="status"></div>
+<div id="err"></div>
+<div id="vals"></div>
+<p style="color:#b8c0cc;font-size:16px">Sostén el celular plano, como una bandeja, e inclínalo.</p>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var ws = null, joined = false, lastSend = 0, sensorsOn = false;
+
+function startSensors() {
+  if (sensorsOn) { return; }
+  sensorsOn = true;
+  window.addEventListener('devicemotion', function (e) {
+    var a = e.accelerationIncludingGravity;
+    if (!a || !joined || !ws || ws.readyState !== 1) { return; }
+    var now = Date.now();
+    if (now - lastSend < 30) { return; }
+    lastSend = now;
+    var x = (a.x || 0) / 9.8;
+    var y = (a.y || 0) / 9.8;
+    if ($('inv').checked) { x = -x; }
+    if ($('inv2').checked) { y = -y; }
+    ws.send(JSON.stringify({ type: 'd', x: -x, y: y, ax: a.x, ay: a.y, az: a.z }));
+    $('vals').innerHTML = 'x ' + (a.x || 0).toFixed(1) + '  y ' + (a.y || 0).toFixed(1) + '  z ' + (a.z || 0).toFixed(1);
+  });
+}
+
+function askPermission(cb) {
+  if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+    DeviceMotionEvent.requestPermission().then(function (r) {
+      if (r === 'granted') { cb(); } else { $('err').innerHTML = 'Permiso de movimiento denegado.'; }
+    }).catch(function (e) { $('err').innerHTML = 'Error de permiso: ' + e; });
+  } else { cb(); }
+}
+
+$('go').onclick = function () {
+  var code = $('code').value.toUpperCase().replace(/\s/g, '');
+  if (code.length !== 4) { $('err').innerHTML = 'Escribe el código de 4 letras que sale en la PS4.'; return; }
+  $('err').innerHTML = '';
+  $('status').innerHTML = 'Conectando...';
+  askPermission(function () {
+    if (ws) { try { ws.close(); } catch (e) {} }
+    joined = false;
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(proto + location.host);
+    ws.onopen = function () { ws.send(JSON.stringify({ type: 'join', code: code })); };
+    ws.onmessage = function (e) {
+      var m = JSON.parse(e.data);
+      if (m.type === 'joined') {
+        joined = true;
+        $('status').innerHTML = 'Conectado. Inclina el celular.';
+        startSensors();
+      } else if (m.type === 'error') {
+        $('status').innerHTML = '';
+        $('err').innerHTML = 'No hay ninguna PS4 con ese código. Revisa el código en la TV.';
+      } else if (m.type === 'hostleft') {
+        joined = false;
+        $('status').innerHTML = 'La PS4 se desconectó.';
+      }
+    };
+    ws.onclose = function () { if (joined) { joined = false; $('status').innerHTML = 'Desconectado.'; } };
+    ws.onerror = function () { $('err').innerHTML = 'No se pudo conectar al servidor.'; };
+  });
+};
+</script>
+</body>
+</html>
